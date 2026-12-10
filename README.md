@@ -2,14 +2,13 @@
 
 <p align="center">
   <b>64-channel 160 Hz EEG filtering and sliding FFT in 118 µs per 100 ms frame.</b><br>
-  A zero-dependency, allocation-free C++17 streaming DSP engine verified bit-for-bit against SciPy.
+  A zero-dependency, allocation-free C++17 streaming DSP engine whose filter output is bit-identical to SciPy and whose FFT agrees with NumPy to within 2 × 10⁻¹².
 </p>
 
 <p align="center">
   <a href="https://github.com/YihangHu2004/eeg-dsp-rt/actions/workflows/ci.yml"><img src="https://github.com/YihangHu2004/eeg-dsp-rt/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
   <img src="https://img.shields.io/badge/C%2B%2B_dependencies-none-brightgreen" alt="zero C++ dependencies">
-  <img src="https://img.shields.io/badge/ASan_%2B_UBSan-passing-10b981" alt="ASan + UBSan passing">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
 </p>
 
