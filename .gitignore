@@ -1,0 +1,17 @@
+# Build directories
+build/
+build-*/
+cmake-build-*/
+
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.pyc
+mne_data/
+
+# Generated binaries & benchmark JSON cache
+data/*.bin
+assets/benchmark_results.json
+
+# macOS
+.DS_Store
