@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SciPy & NumPy
+        run: python -m pip install --upgrade pip numpy scipy
+
+      - name: Generate reference EEG data & SOS coefficients
+        run: python data/prepare_eeg.py
+
+      - name: Build & test with ASan + UBSan (-Wall -Wextra -Werror)
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON
+          cmake --build build-asan -j
+          ctest --test-dir build-asan --output-on-failure -V
+
+      - name: Build & test Release (-O3 -march=native)
+        run: |
+          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-release -j
+          ctest --test-dir build-release --output-on-failure -V
+          ./build-release/eeg_stream data/raw.bin
