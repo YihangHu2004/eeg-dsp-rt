@@ -9,6 +9,7 @@ reference outputs (data/raw.bin and data/scipy_ref.bin) using SciPy/NumPy.
 from __future__ import annotations
 
 import struct
+import sys
 from pathlib import Path
 import numpy as np
 from scipy import signal
@@ -38,13 +39,14 @@ BANDS = (
 )
 
 
-def load_or_synthesize_eeg() -> tuple[np.ndarray, str]:
+def load_or_synthesize_eeg(require_real: bool = False) -> tuple[np.ndarray, str]:
     """
     Attempt to load Subject 1 Run 1 (64-ch, 160 Hz) from the PhysioNet EEG Motor
     Movement/Imagery dataset via MNE. Falls back to a realistic multi-sine + pink
     noise + 60 Hz powerline synthetic EEG recording if offline.
 
     Returns array of shape (NUM_SAMPLES, NUM_CHANNELS) in microvolts (float32).
+    With require_real=True (used by CI) the synthetic fallback is an error instead.
     """
     repo_root = Path(__file__).resolve().parent.parent
     mne_cache = repo_root / "mne_data"
@@ -76,8 +78,12 @@ def load_or_synthesize_eeg() -> tuple[np.ndarray, str]:
             phase = np.linspace(0.0, np.pi, NUM_CHANNELS, dtype=np.float64)[None, :]
             mains_60hz = 15.0 * np.sin(2.0 * np.pi * 60.0 * t + phase)
             return (data_uv + mains_60hz).astype(np.float32), "PhysioNet EEGBCI (S001R01, 64ch @ 160Hz)"
+        reason = f"recording has shape {data_v.shape}, need ({NUM_CHANNELS}, {NUM_SAMPLES})"
     except Exception as exc:
-        print(f"[prepare_eeg] MNE PhysioNet download unavailable ({exc}); using synthetic fallback.")
+        reason = f"MNE PhysioNet download unavailable ({exc})"
+    if require_real:
+        raise SystemExit(f"[prepare_eeg] --require-real: {reason}")
+    print(f"[prepare_eeg] {reason}; using synthetic fallback.")
 
     # Realistic multi-band EEG + DC drift + 60 Hz mains hum + 55 Hz EMG artifact (in uV)
     rng = np.random.default_rng(42)
@@ -194,7 +200,7 @@ def main() -> None:
     include_dir = repo_root / "include"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    raw_f32, source_desc = load_or_synthesize_eeg()
+    raw_f32, source_desc = load_or_synthesize_eeg(require_real="--require-real" in sys.argv[1:])
     assert raw_f32.shape == (NUM_SAMPLES, NUM_CHANNELS)
     assert raw_f32.dtype == np.float32
 

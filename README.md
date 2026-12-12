@@ -1,14 +1,14 @@
 <h1 align="center">eeg-dsp-rt</h1>
 
 <p align="center">
-  <b>64-channel 160 Hz EEG filtering and sliding FFT in 118 µs per 100 ms frame.</b><br>
+  <b>64-channel 160 Hz EEG filtering and sliding FFT in 36 µs per 100 ms frame.</b><br>
   A zero-dependency, allocation-free C++17 streaming DSP engine whose filter output is bit-identical to SciPy and whose FFT agrees with NumPy to within 2 × 10⁻¹².
 </p>
 
 <p align="center">
   <a href="https://github.com/YihangHu2004/eeg-dsp-rt/actions/workflows/ci.yml"><img src="https://github.com/YihangHu2004/eeg-dsp-rt/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white" alt="C++17">
-  <img src="https://img.shields.io/badge/C%2B%2B_dependencies-none-brightgreen" alt="zero C++ dependencies">
+  <img src="https://img.shields.io/badge/C%2B%2B_dependencies-none-brightgreen" alt="no C++ runtime dependencies (tests fetch GoogleTest)">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
 </p>
 
@@ -42,9 +42,9 @@ and Parseval-normalized band power extraction—and verifies every output sample
 | **Filter accuracy vs. `scipy.signal.sosfilt`** | **`0.0`** max abs error across all 102,400 samples (bit-exact IEEE-754) |
 | **FFT accuracy vs. `numpy.fft.rfft`** | **`1.87 × 10⁻¹²`** max abs error across 701,760 complex bins (target `< 1e-5`) |
 | **Band power accuracy** | **`2.27 × 10⁻¹²`** max abs error across 21,760 Delta/Theta/Alpha/Beta values |
-| **Steady-state 100 ms frame latency** | **`117.86 µs`** mean / **`104.33 µs`** median (**848×** faster than 160 Hz real-time) |
-| **Speedup** | **`2.35×`** faster than vectorized Python `SciPy`/`NumPy`; **`13.24×`** faster than C++ `-O0` |
-| **Memory discipline** | **`0`** heap allocations in hot loop; **`299.5 KB`** fixed static footprint; ASan + UBSan clean |
+| **Steady-state 100 ms frame latency** | **`35.83 µs`** mean / **`35.42 µs`** median (**2,791×** faster than 160 Hz real-time) |
+| **Speedup** | **`2.09×`** faster than vectorized Python `SciPy`/`NumPy` |
+| **Memory discipline** | **`0`** heap allocations across 200 frames, counted at run time; **`299.5 KB`** fixed static footprint; ASan + UBSan clean |
 
 ## Quick start
 
@@ -59,7 +59,7 @@ cd eeg-dsp-rt
 #    export include/filter_coeffs.hpp, and write data/raw.bin + data/scipy_ref.bin
 python3 -m venv .venv && source .venv/bin/activate
 pip install numpy scipy matplotlib mne
-python3 data/prepare_eeg.py
+python3 data/prepare_eeg.py          # add --require-real to fail instead of using synthetic data
 
 # 2. Build and verify accuracy + memory safety under AddressSanitizer & UBSan
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON
@@ -116,9 +116,11 @@ cmake --build build-release -j
 
 ## Verification against SciPy
 
-`tests/test_dsp.cpp` runs under both `Debug + ASan/UBSan` and `Release (-O3 -march=native)` on every CI push. It tests
-ring-buffer wraparound, analytical DFT impulses/tones, steady-state stopband attenuation (`0 Hz`, `60 Hz`, `70 Hz`), and
-full streaming replay of 10 seconds of 64-channel PhysioNet EEG (100 frames of 16 samples, 85 sliding FFT updates):
+`tests/test_dsp.cpp` runs under both `Debug + ASan/UBSan` and `Release (-O3 -march=native)` on every CI push, on
+Ubuntu and macOS. It tests ring-buffer wraparound, analytical DFT impulses/tones, steady-state stopband attenuation
+(`0 Hz`, `60 Hz`, `70 Hz`), and full streaming replay of 10 seconds of 64-channel PhysioNet EEG (100 frames of 16
+samples, 85 sliding FFT updates). CI downloads the real recording and runs `prepare_eeg.py --require-real`, so it fails
+instead of quietly testing on the synthetic fallback that offline local runs use:
 
 | Stage | Ground Truth | Samples / Bins Checked | Tolerance | Max Abs Error |
 |---|---|---:|---:|---:|
@@ -126,7 +128,10 @@ full streaming replay of 10 seconds of 64-channel PhysioNet EEG (100 frames of 1
 | Windowed 256-pt RFFT | `numpy.fft.rfft` | 701,760 complex bins | `< 1e-5` | **`1.87 × 10⁻¹²`** |
 | Band powers (δ, θ, α, β) | Parseval PSD in Python | 21,760 values | `< 1e-5` | **`2.27 × 10⁻¹²`** |
 
-Zero heap ownership inside the core DSP types is also enforced at compile time:
+**No heap allocation in the hot loop** is checked at run time: the test binary replaces the global `operator new`
+with a counter, confirms the counter sees an ordinary `std::vector`, then runs 200 frames (185 FFT updates) through
+`process_frame` and requires the count to stay at `0`. Planting a single `std::vector` inside `process_frame` makes
+the test fail with 200 allocations. Separately, the core DSP types own no heap containers, enforced at compile time:
 
 ```cpp
 static_assert(std::is_trivially_destructible_v<eeg::RingBuffer<double, 256>>);
@@ -140,30 +145,32 @@ static_assert(std::is_trivially_destructible_v<eeg::StreamingPipeline<>>);
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark-dark.png">
-    <img src="assets/benchmark.png" width="840" alt="Two-panel benchmark chart comparing Python 3.12 SciPy+NumPy, C++17 Debug (-O0), and C++17 Release (-O3 -march=native): mean per-frame latency drops from 277.3 us (SciPy) and 1560.9 us (-O0) to 117.9 us (-O3), reaching 8.68 M channel-samples/sec (2.35x faster than SciPy and 13.2x faster than -O0).">
+    <img src="assets/benchmark.png" width="840" alt="Two-panel benchmark chart comparing Python 3.12 SciPy+NumPy, C++17 Debug (-O0), and C++17 Release (-O3 -march=native): mean per-frame latency is 75.0 us for SciPy, 490.8 us for -O0 and 35.8 us for -O3, which reaches 28.6 M channel-samples/sec (2.09x faster than SciPy).">
   </picture>
 </p>
 
-Measured on an Apple M5 (Apple Clang 21.0, Python 3.12 with `SciPy 1.18` / `NumPy 2.5`). Each timed steady-state frame
+Measured on an Apple M5 on AC power with no other heavy work running (Apple Clang 21.0, Python 3.12 with `SciPy 1.18` / `NumPy 2.5`). Each timed steady-state frame
 (`100,000 µs` real-time budget) processes **64 channels × 16 samples of 5-SOS Biquad filtering + ring buffer update +
 64 channels × 256-point Hann RFFT + 4-band power integration** (`30,000` timed frames for C++ `-O3`, `10,000` for
 `-O0`, `4,000` for vectorized Python):
 
 | Implementation | Mean Latency (µs) | Median p50 (µs) | p99 Latency (µs) | Throughput (M ch-smp/s) | Real-Time Headroom | Speedup vs. SciPy |
 |---|---:|---:|---:|---:|---:|---:|
-| Python 3.12 (`SciPy` + `NumPy`, vectorized) | 277.34 | 266.56 | 513.27 | 3.69 | 361× | 1.00× |
-| C++17 Debug (`-O0`) | 1,560.94 | 1,532.54 | 2,399.25 | 0.66 | 64× | 0.18× |
-| **C++17 Release (`-O3 -march=native`)** | **117.86** | **104.33** | **260.92** | **8.68** | **848×** | **2.35×** |
+| Python 3.12 (`SciPy` + `NumPy`, vectorized) | 75.04 | 73.92 | 93.83 | 13.64 | 1,333× | 1.00× |
+| C++17 Debug (`-O0`) | 490.81 | 486.17 | 530.88 | 2.09 | 204× | 0.15× |
+| **C++17 Release (`-O3 -march=native`)** | **35.83** | **35.42** | **44.29** | **28.57** | **2,791×** | **2.09×** |
 
-### What made it 2.35× faster than vectorized SciPy/NumPy
+Timings move with machine load: under heavy background load all three rows slowed down about 3× together (an
+earlier version of this README reported `118 µs` for `-O3`), so compare rows from the same run and look at the median.
+
+### What made it 2× faster than vectorized SciPy/NumPy
 
 - **Eliminating `libc++` Annex-G `__muldc3` overhead.** Without `-ffast-math`, `std::complex<double>::operator*`
-  inserts runtime NaN/Inf recovery calls on every butterfly (65,536 calls per frame), stalling our initial C++ `-O3`
-  build at `146.8 µs`. Switching the FFT scratch buffer to contiguous Structure-of-Arrays (`re[]`, `im[]`) preserves
-  strict IEEE-754 accuracy while unlocking SIMD/FMA codegen (`146.8 µs → 119.8 µs`).
+  inserts runtime NaN/Inf recovery calls on every butterfly (65,536 calls per frame). Switching the FFT scratch
+  buffer to contiguous Structure-of-Arrays (`re[]`, `im[]`) keeps strict IEEE-754 accuracy and removed about 18% of the
+  frame time during development.
 - **Two-for-one real-channel Hermitian packing.** Packing channel pairs into a single complex FFT halves the FFT count
-  from 64 to 32 per frame, bringing median steady-state frame latency down to **`104.3 µs`** (`117.9 µs` mean) while
-  keeping RFFT error at `1.87 × 10⁻¹²`.
+  from 64 to 32 per frame while keeping RFFT error at `1.87 × 10⁻¹²`.
 - **Channel-outer filter loop locality.** Processing all 16 samples of a channel before advancing keeps all five biquad
   `z1, z2` state pairs in floating-point registers and keeps ring-buffer writes L1-resident.
 - **Fixed static memory footprint (`306,712 bytes` = `299.5 KB` total for 64 channels):**
@@ -186,7 +193,7 @@ src/
   main.cpp                 real-time streaming simulator printing 64-ch band powers from data/raw.bin
   benchmark.cpp            frame latency (mean/p50/p99) and throughput benchmark (--json supported)
 tests/
-  test_dsp.cpp             GoogleTest accuracy (< 1e-5 vs SciPy) & compile-time allocation checks
+  test_dsp.cpp             GoogleTest accuracy (< 1e-5 vs SciPy), run-time heap-allocation count, compile-time checks
 data/
   prepare_eeg.py           PhysioNet EEGBCI loader (with synthetic fallback), SOS designer, ref generator
   plot_benchmark.py        runs Python SciPy vs C++ (-O0 / -O3) and renders light/dark README charts
@@ -223,7 +230,7 @@ python3 data/plot_benchmark.py
 - **Double-precision SRAM/FPU assumption.** Using `double` guarantees bit-exact agreement with `SciPy` for poles near
   $|p| \approx 0.993$ and fits comfortably in ~300 KB of RAM; bare-metal Cortex-M0/M4 targets without hardware FP64
   would need Q31 fixed-point biquads or carefully scaled `float32` sections.
-- **Single-threaded frame execution.** One core uses `< 0.12%` of the 100 ms deadline at 64 channels; scaling to
+- **Single-threaded frame execution.** One core uses about `0.04%` of the 100 ms deadline at 64 channels; scaling to
   1,024+ high-density channels at kilohertz sample rates would benefit from sharding channel subsets across threads.
 - **Fixed Radix-2 window.** Frequency resolution is fixed at $160 / 256 = 0.625\text{ Hz}$ (`FftSize` is a compile-time
   power-of-two template parameter).

@@ -22,11 +22,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install SciPy & NumPy
-        run: python -m pip install --upgrade pip numpy scipy
+      - name: Install SciPy, NumPy & MNE
+        run: python -m pip install --upgrade pip numpy scipy mne
 
-      - name: Generate reference EEG data & SOS coefficients
-        run: python data/prepare_eeg.py
+      - name: Cache the PhysioNet recording
+        uses: actions/cache@v4
+        with:
+          path: mne_data
+          key: physionet-eegmmidb-S001R01
+
+      # Real EEG only: fail rather than silently testing on the synthetic fallback.
+      - name: Generate reference EEG data & SOS coefficients (PhysioNet S001R01)
+        run: python data/prepare_eeg.py --require-real
 
       - name: Build & test with ASan + UBSan (-Wall -Wextra -Werror)
         run: |

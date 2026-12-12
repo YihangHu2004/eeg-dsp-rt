@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstdlib>
+#include <new>
 #include <fstream>
 #include <iostream>
 #include <type_traits>
@@ -15,6 +18,21 @@
 #include "filter_coeffs.hpp"
 #include "pipeline.hpp"
 #include "ring_buffer.hpp"
+
+// Count every heap allocation in this test binary, so the hot loop can be checked at run time.
+namespace {
+std::atomic<std::size_t> g_heap_allocations{0};
+}  // namespace
+
+void* operator new(std::size_t size) {
+    g_heap_allocations.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size == 0 ? 1 : size)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -247,4 +265,37 @@ TEST(ScipyGroundTruthTest, StreamingPipelineMatchesSosfiltAndRfftUnder1e5) {
     EXPECT_LT(max_filter_abs_err, 1e-5);
     EXPECT_LT(max_rfft_abs_err, 1e-5);
     EXPECT_LT(max_bp_abs_err, 1e-5);
+}
+
+TEST(AllocationTest, ProcessFrameNeverTouchesTheHeap) {
+    // The counter must see ordinary allocations, or the zero below would prove nothing.
+    const std::size_t before_probe = g_heap_allocations.load();
+    std::vector<int> probe(static_cast<std::size_t>(std::rand() % 7 + 64));
+    probe[0] = 1;
+    ASSERT_GT(g_heap_allocations.load(), before_probe) << "allocation counter is not active";
+
+    static eeg::StreamingPipeline<> pipeline;
+    pipeline.reset();
+    std::array<float, eeg::kFrameSize * eeg::kNumChannels> frame{};
+
+    constexpr std::size_t kFrames = 200;  // well past the first FFT (frame 15)
+    std::size_t ffts = 0;
+    const std::size_t before = g_heap_allocations.load();
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        for (std::size_t s = 0; s < eeg::kFrameSize; ++s) {
+            const double t = static_cast<double>(f * eeg::kFrameSize + s) / eeg::kSampleRateHz;
+            for (std::size_t ch = 0; ch < eeg::kNumChannels; ++ch) {
+                frame[s * eeg::kNumChannels + ch] = static_cast<float>(
+                    10.0 * std::sin(2.0 * eeg::Radix2FFT<>::kPi * (8.0 + 0.1 * static_cast<double>(ch)) * t) +
+                    15.0 * std::sin(2.0 * eeg::Radix2FFT<>::kPi * 60.0 * t));
+            }
+        }
+        ffts += pipeline.process_frame(frame.data()) ? 1 : 0;
+    }
+    const std::size_t during = g_heap_allocations.load() - before;
+
+    EXPECT_EQ(ffts, kFrames - (eeg::kFftSize / eeg::kFrameSize - 1));
+    EXPECT_EQ(during, 0U) << during << " heap allocations inside " << kFrames << " process_frame calls";
+    std::cout << "[  METRICS ] Heap allocations in " << kFrames << " frames (" << ffts << " FFT updates): "
+              << during << "\n";
 }
